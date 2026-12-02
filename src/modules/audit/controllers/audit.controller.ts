@@ -37,8 +37,10 @@ export class AuditController {
     @Query('result') result?: 'success' | 'failure' | 'denied',
     @Query('startDate') startDate?: string,
     @Query('endDate') endDate?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
   ) {
-    const filters: AuditFilters = {
+    const filters: AuditFilters & { page?: number; limit?: number } = {
       userId,
       userEmail,
       organizationId,
@@ -47,14 +49,16 @@ export class AuditController {
       result,
       startDate: startDate ? new Date(startDate) : undefined,
       endDate: endDate ? new Date(endDate) : undefined,
+      page: page ? parseInt(page, 10) : undefined,
+      limit: limit ? parseInt(limit, 10) : undefined,
     };
 
-    const logs = await this.auditService.queryLogs(filters);
+    const paginated = await this.auditService.queryLogsPaginated(filters);
 
     return {
       success: true,
-      data: logs,
-      count: logs.length,
+      ...paginated,
+      count: paginated.data.length,
     };
   }
 
@@ -226,12 +230,16 @@ export class AuditController {
   async getSessionsSummary(
     @Query('startDate') startDate?: string,
     @Query('endDate') endDate?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
   ) {
     const summary = await this.sessionAuditService.getSummary({
       startDate: startDate ? new Date(startDate) : undefined,
       endDate: endDate ? new Date(endDate) : undefined,
+      page: page ? parseInt(page, 10) : undefined,
+      limit: limit ? parseInt(limit, 10) : undefined,
     });
 
-    return { success: true, data: summary };
+    return { success: true, ...summary };
   }
 }

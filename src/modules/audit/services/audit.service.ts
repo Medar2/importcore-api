@@ -242,9 +242,9 @@ export class AuditService {
   }
 
   /**
-   * Consulta logs con filtros
+   * Construye el QueryBuilder con los filtros comunes de auditoría
    */
-  async queryLogs(filters: AuditFilters): Promise<AuditLog[]> {
+  private buildLogsQuery(filters: AuditFilters) {
     const query = this.auditLogRepository.createQueryBuilder('audit');
 
     if (filters.userId) {
@@ -292,10 +292,50 @@ export class AuditService {
       });
     }
 
+    return query;
+  }
+
+  /**
+   * Consulta logs con filtros
+   */
+  async queryLogs(filters: AuditFilters): Promise<AuditLog[]> {
+    const query = this.buildLogsQuery(filters);
+
     query.orderBy('audit.timestamp', 'DESC');
     query.limit(1000); // Límite de seguridad
 
     return query.getMany();
+  }
+
+  /**
+   * Consulta logs paginados con filtros
+   */
+  async queryLogsPaginated(
+    filters: AuditFilters & { page?: number; limit?: number },
+  ): Promise<{
+    data: AuditLog[];
+    total: number;
+    page: number;
+    limit: number;
+  }> {
+    const parsedPage = Number(filters.page);
+    const page =
+      Number.isFinite(parsedPage) && parsedPage >= 1
+        ? Math.floor(parsedPage)
+        : 1;
+    const parsedLimit = Number(filters.limit);
+    const limit =
+      Number.isFinite(parsedLimit) && parsedLimit >= 1
+        ? Math.min(200, Math.floor(parsedLimit))
+        : 20;
+
+    const query = this.buildLogsQuery(filters);
+    query.orderBy('audit.timestamp', 'DESC');
+    query.skip((page - 1) * limit).take(limit);
+
+    const [data, total] = await query.getManyAndCount();
+
+    return { data, total, page, limit };
   }
 
   /**

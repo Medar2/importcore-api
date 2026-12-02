@@ -51,8 +51,16 @@ export class SessionAuditService {
     page: number;
     limit: number;
   }> {
-    const page = Math.max(1, filters.page ?? 1);
-    const limit = Math.min(500, Math.max(1, filters.limit ?? 100));
+    const parsedPage = Number(filters.page);
+    const page =
+      Number.isFinite(parsedPage) && parsedPage >= 1
+        ? Math.floor(parsedPage)
+        : 1;
+    const parsedLimit = Number(filters.limit);
+    const limit =
+      Number.isFinite(parsedLimit) && parsedLimit >= 1
+        ? Math.min(500, Math.floor(parsedLimit))
+        : 20;
 
     const qb = this.sessionRepository
       .createQueryBuilder('session')
@@ -129,16 +137,36 @@ export class SessionAuditService {
   async getSummary(filters: {
     startDate?: Date;
     endDate?: Date;
-  }): Promise<
-    {
+    page?: number;
+    limit?: number;
+  }): Promise<{
+    data: {
       userId: string;
       userEmail: string | null;
       username: string | null;
       totalSessions: number;
       activeSessions: number;
       totalDurationMs: number;
-    }[]
-  > {
+    }[];
+    total: number;
+    page: number;
+    limit: number;
+  }> {
+    const parsedPage = Number(filters.page);
+    const page =
+      Number.isFinite(parsedPage) && parsedPage >= 1
+        ? Math.floor(parsedPage)
+        : 1;
+    const parsedLimit = Number(filters.limit);
+    const limit =
+      Number.isFinite(parsedLimit) && parsedLimit >= 1
+        ? Math.min(200, Math.floor(parsedLimit))
+        : 20;
+
+    const countQb = this.sessionRepository
+      .createQueryBuilder('session')
+      .select('COUNT(DISTINCT session.userId)', 'total');
+
     const qb = this.sessionRepository
       .createQueryBuilder('session')
       .leftJoin('session.user', 'user')
@@ -156,31 +184,47 @@ export class SessionAuditService {
       .orderBy('"totalDurationMs"', 'DESC');
 
     if (filters.startDate) {
+      countQb.andWhere('session.createdAt >= :startDate', {
+        startDate: filters.startDate,
+      });
       qb.andWhere('session.createdAt >= :startDate', {
         startDate: filters.startDate,
       });
     }
     if (filters.endDate) {
+      countQb.andWhere('session.createdAt <= :endDate', {
+        endDate: filters.endDate,
+      });
       qb.andWhere('session.createdAt <= :endDate', { endDate: filters.endDate });
     }
 
-    const rows = await qb.getRawMany<{
-      userId: string;
-      userEmail: string | null;
-      username: string | null;
-      totalSessions: string;
-      activeSessions: string;
-      totalDurationMs: string | null;
-    }>();
+    qb.offset((page - 1) * limit).limit(limit);
 
-    return rows.map((r) => ({
-      userId: r.userId,
-      userEmail: r.userEmail,
-      username: r.username,
-      totalSessions: Number(r.totalSessions),
-      activeSessions: Number(r.activeSessions),
-      totalDurationMs: Math.round(Number(r.totalDurationMs ?? 0)),
-    }));
+    const [countRow, rows] = await Promise.all([
+      countQb.getRawOne<{ total: string }>(),
+      qb.getRawMany<{
+        userId: string;
+        userEmail: string | null;
+        username: string | null;
+        totalSessions: string;
+        activeSessions: string;
+        totalDurationMs: string | null;
+      }>(),
+    ]);
+
+    return {
+      data: rows.map((r) => ({
+        userId: r.userId,
+        userEmail: r.userEmail,
+        username: r.username,
+        totalSessions: Number(r.totalSessions),
+        activeSessions: Number(r.activeSessions),
+        totalDurationMs: Math.round(Number(r.totalDurationMs ?? 0)),
+      })),
+      total: Number(countRow?.total ?? 0),
+      page,
+      limit,
+    };
   }
 
   private toRow(session: Session & { user?: User }): SessionAuditRow {

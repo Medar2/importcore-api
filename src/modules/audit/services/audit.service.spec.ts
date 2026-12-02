@@ -244,6 +244,93 @@ describe('AuditService', () => {
     });
   });
 
+  describe('queryLogsPaginated', () => {
+    it('should paginate logs with defaults and return total', async () => {
+      const rows = [{ id: 'audit-1' }, { id: 'audit-2' }];
+      const mockQueryBuilder = {
+        andWhere: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        skip: jest.fn().mockReturnThis(),
+        take: jest.fn().mockReturnThis(),
+        getManyAndCount: jest.fn().mockResolvedValue([rows, 42]),
+      };
+
+      mockRepository.createQueryBuilder.mockReturnValue(mockQueryBuilder);
+
+      const res = await service.queryLogsPaginated({});
+
+      expect(mockQueryBuilder.orderBy).toHaveBeenCalledWith(
+        'audit.timestamp',
+        'DESC',
+      );
+      expect(mockQueryBuilder.skip).toHaveBeenCalledWith(0);
+      expect(mockQueryBuilder.take).toHaveBeenCalledWith(20);
+      expect(res).toEqual({
+        data: rows,
+        total: 42,
+        page: 1,
+        limit: 20,
+      });
+    });
+
+    it('should apply page, limit, filters and clamp upper limit', async () => {
+      const mockQueryBuilder = {
+        andWhere: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        skip: jest.fn().mockReturnThis(),
+        take: jest.fn().mockReturnThis(),
+        getManyAndCount: jest.fn().mockResolvedValue([[], 0]),
+      };
+
+      mockRepository.createQueryBuilder.mockReturnValue(mockQueryBuilder);
+
+      const res = await service.queryLogsPaginated({
+        action: 'LOGIN_SUCCESS',
+        page: 3,
+        limit: 500,
+      });
+
+      expect(mockQueryBuilder.andWhere).toHaveBeenCalledWith(
+        'audit.action = :action',
+        { action: 'LOGIN_SUCCESS' },
+      );
+      expect(mockQueryBuilder.skip).toHaveBeenCalledWith(400);
+      expect(mockQueryBuilder.take).toHaveBeenCalledWith(200);
+      expect(res).toEqual({
+        data: [],
+        total: 0,
+        page: 3,
+        limit: 200,
+      });
+    });
+
+    it('should fall back safely when page or limit are invalid', async () => {
+      const mockQueryBuilder = {
+        andWhere: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        skip: jest.fn().mockReturnThis(),
+        take: jest.fn().mockReturnThis(),
+        getManyAndCount: jest.fn().mockResolvedValue([[], 5]),
+      };
+
+      mockRepository.createQueryBuilder.mockReturnValue(mockQueryBuilder);
+
+      const res = await service.queryLogsPaginated({
+        page: Number.NaN,
+        limit: -10,
+      });
+
+      expect(mockQueryBuilder.skip).toHaveBeenCalledWith(0);
+      expect(mockQueryBuilder.take).toHaveBeenCalledWith(20);
+      expect(res).toEqual({
+        data: [],
+        total: 5,
+        page: 1,
+        limit: 20,
+      });
+    });
+  });
+
   describe('exportLogs', () => {
     const mockLogs = [
       {
