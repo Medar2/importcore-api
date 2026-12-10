@@ -16,8 +16,24 @@ import {
 } from '../../domain/order-balance.calculator';
 import type { OrderBalance } from '../../domain/order-balance.calculator';
 import { convertToUsd } from '../../../currency/domain/convert-to-usd';
+import { AuditService } from '../../../audit/services/audit.service';
+import type { User } from '../../../security/entities/user.entity';
 
 export type { OrderBalance };
+
+export interface OrderListQuery {
+  status?: string;
+  search?: string;
+  page?: number;
+  pageSize?: number;
+}
+
+export interface OrderPage {
+  items: Order[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
 
 export interface OrderTrackingResult {
   orderId: string;
@@ -51,6 +67,7 @@ export class OrdersService {
     private readonly payments: Repository<OrderPayment>,
     @InjectRepository(Quote)
     private readonly quotes: Repository<Quote>,
+    private readonly audit: AuditService,
   ) {}
 
   async create(dto: CreateOrderDto): Promise<Order> {
@@ -105,12 +122,30 @@ export class OrdersService {
     return this.orders.save(order);
   }
 
-  async findAll(status?: string): Promise<Order[]> {
-    return this.orders.find({
-      where: status ? { status: status as Order['status'] } : {},
-      relations: ['customer'],
-      order: { createdAt: 'DESC' },
-    });
+  async findAll(query: OrderListQuery = {}): Promise<OrderPage> {
+    const page = Math.max(1, Math.floor(query.page ?? 1) || 1);
+    const pageSize = Math.min(100, Math.max(1, Math.floor(query.pageSize ?? 20) || 20));
+
+    const qb = this.orders
+      .createQueryBuilder('o')
+      .leftJoinAndSelect('o.customer', 'c')
+      .orderBy('o.createdAt', 'DESC');
+
+    if (query.status) {
+      qb.andWhere('o.status = :status', { status: query.status });
+    }
+
+    const term = query.search?.trim();
+    if (term) {
+      qb.andWhere(
+        '(o.orderNumber ILIKE :term OR o.notes ILIKE :term OR c.name ILIKE :term OR c.taxId ILIKE :term)',
+        { term: `%${term}%` },
+      );
+    }
+
+    qb.skip((page - 1) * pageSize).take(pageSize);
+    const [items, total] = await qb.getManyAndCount();
+    return { items, total, page, pageSize };
   }
 
   async findById(id: string): Promise<Order> {
@@ -130,12 +165,16 @@ export class OrdersService {
     return computeOrderBalance(order.totalUsd, paid?.total ?? 0);
   }
 
-  async registerPayment(orderId: string, dto: RegisterPaymentDto): Promise<OrderPayment> {
+  async registerPayment(
+    orderId: string,
+    dto: RegisterPaymentDto,
+    user?: User,
+  ): Promise<OrderPayment> {
     const currency = dto.currency ?? 'USD';
     const conv = convertToUsd(dto.amount, currency, dto.exchangeRateToUsd);
     if (!conv.ok) throw new BadRequestException(conv.error);
 
-    return this.orders.manager.transaction(async (m) => {
+    const payment = await this.orders.manager.transaction(async (m) => {
       const order = await m.findOne(Order, {
         where: { id: orderId },
         lock: { mode: 'pessimistic_write' },
@@ -171,6 +210,28 @@ export class OrdersService {
         }),
       );
     });
+
+    await this.audit.logChange({
+      userId: user?.id,
+      userEmail: user?.person?.email ?? user?.username,
+      organizationId: user?.organizationId ?? undefined,
+      entity: 'OrderPayment',
+      entityId: payment.id,
+      action: 'CREATE',
+      after: {
+        orderId: payment.orderId,
+        currency: payment.currency,
+        amount: payment.amount,
+        amountUsd: payment.amountUsd,
+        exchangeRate: payment.exchangeRate,
+        method: payment.method,
+        reference: payment.reference,
+        paidAt: payment.paidAt,
+      },
+      metadata: { orderId },
+    });
+
+    return payment;
   }
 
   async setStatus(id: string, status: Order['status']): Promise<Order> {
